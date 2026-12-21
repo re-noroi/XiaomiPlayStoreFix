@@ -8,6 +8,9 @@ import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.BiPredicate;
 
 /**
  * Keeps Play Store off the ROM's built-in Cronet (android.net.http.HttpEngine, backed by
@@ -27,7 +30,8 @@ public final class Main {
     private static final String HTTP_ENGINE_BUILDER = "android.net.http.HttpEngine$Builder";
     private static final String NATIVE_PROVIDER = "org.chromium.net.impl.HttpEngineNativeProvider";
 
-    private static boolean providerDone;
+    // Method equality includes the declaring class, so separate class loaders can retry safely.
+    private static final Set<Method> providerHooks = new HashSet<>();
 
     /** Implemented natively on top of LSPlant. Returns the backup method, or null on failure. */
     static native Method hook(Member target, Object hooker, Method callback);
@@ -67,6 +71,8 @@ public final class Main {
             else Log.i(TAG, "Phase1: HttpEngine.Builder#build blocked (" + n + ")");
         } catch (ClassNotFoundException e) {
             Log.i(TAG, "Phase1: no android.net.http.HttpEngine on this device");
+        } catch (Throwable t) {
+            Log.e(TAG, "Phase1: cannot inspect HttpEngine.Builder", t);
         }
 
         // The provider lives in Play Store's own class loader, which exists only once the
@@ -86,27 +92,22 @@ public final class Main {
         }
     }
 
-    static synchronized void disableNativeProvider(ClassLoader appLoader) {
-        if (providerDone) return;
-        providerDone = true;
-        Class<?> provider;
-        try {
-            provider = Class.forName(NATIVE_PROVIDER, false, appLoader);
-        } catch (Throwable t) {
-            Log.i(TAG, "Phase2: " + NATIVE_PROVIDER + " not present");
-            return;
-        }
+    static synchronized void disableNativeProvider(Class<?> provider, BiPredicate<Method, Fixed> installer) {
         int checks = 0;
         int builders = 0;
         for (Method m : provider.getDeclaredMethods()) {
             String label = NATIVE_PROVIDER + "#" + m.getName();
             // Zero-argument booleans are the availability checks (isEnabled, possibly obfuscated);
             // this also leaves equals(Object) alone.
-            if (m.getReturnType() == boolean.class && m.getParameterCount() == 0) {
-                if (install(m, Fixed.value(false, label))) checks++;
-            } else if (m.getName().equals("createBuilder")) {
-                if (install(m, Fixed.fail(label))) builders++;
+            boolean check = m.getReturnType() == boolean.class && m.getParameterCount() == 0;
+            if (!check && !m.getName().equals("createBuilder")) continue;
+            if (!providerHooks.contains(m)) {
+                Fixed replacement = check ? Fixed.value(false, label) : Fixed.fail(label);
+                if (!installer.test(m, replacement)) continue;
+                providerHooks.add(m);
             }
+            if (check) checks++;
+            else builders++;
         }
         if (checks == 0 && builders == 0) {
             Log.e(TAG, "Phase2: no HttpEngineNativeProvider hooks installed");
@@ -176,7 +177,14 @@ public final class Main {
         Method original;
 
         public Object callback(Object[] args) throws Throwable {
-            disableNativeProvider((ClassLoader) args[1]);
+            try {
+                Class<?> provider = Class.forName(NATIVE_PROVIDER, false, (ClassLoader) args[1]);
+                disableNativeProvider(provider, Main::install);
+            } catch (ClassNotFoundException e) {
+                Log.i(TAG, "Phase2: " + NATIVE_PROVIDER + " not present");
+            } catch (Throwable t) {
+                Log.e(TAG, "Phase2: provider setup failed; continuing startup", t);
+            }
             try {
                 return original.invoke(args[0], Arrays.copyOfRange(args, 1, args.length));
             } catch (InvocationTargetException e) {

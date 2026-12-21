@@ -7,7 +7,7 @@
 #include <android/dlext.h>
 #include <android/log.h>
 #include <dlfcn.h>
-#include <elf.h>
+
 #include <fcntl.h>
 #include <link.h>
 #include <sys/mman.h>
@@ -17,8 +17,8 @@
 #include <cstring>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
+#include "elf_symbols.hpp"
 #include "third_party/And64InlineHook.hpp"
 #include "third_party/lsplant.hpp"
 #include "third_party/zygisk.hpp"
@@ -86,30 +86,20 @@ public:
         int fd = open(path_.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) return false;
         struct stat st {};
-        fstat(fd, &st);
-        size_ = st.st_size;
-        map_ = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
-        close(fd);
-        if (map_ == MAP_FAILED) {
-            map_ = nullptr;
+        if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+            close(fd);
             return false;
         }
-
-        auto *base = static_cast<const char *>(map_);
-        auto *ehdr = reinterpret_cast<const Elf64_Ehdr *>(base);
-        auto *shdr = reinterpret_cast<const Elf64_Shdr *>(base + ehdr->e_shoff);
-        for (int i = 0; i < ehdr->e_shnum; i++) {
-            if (shdr[i].sh_type != SHT_SYMTAB && shdr[i].sh_type != SHT_DYNSYM) continue;
-            auto *syms = reinterpret_cast<const Elf64_Sym *>(base + shdr[i].sh_offset);
-            const char *strtab = base + shdr[shdr[i].sh_link].sh_offset;
-            size_t count = shdr[i].sh_size / sizeof(Elf64_Sym);
-            for (size_t j = 0; j < count; j++) {
-                if (syms[j].st_value == 0 || syms[j].st_shndx == SHN_UNDEF) continue;
-                symbols_.emplace(std::string_view(strtab + syms[j].st_name),
-                                 bias_ + syms[j].st_value);
-            }
+        size_t size = st.st_size;
+        void *map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        close(fd);
+        if (map == MAP_FAILED) return false;
+        if (!ReadArtSymbols({static_cast<const char *>(map), size}, bias_, symbols_)) {
+            munmap(map, size);
+            return false;
         }
-        return !symbols_.empty();
+        // LSPlant may look up names in this mapping for the rest of the process.
+        return true;
     }
 
     void *Find(std::string_view name) const {
@@ -143,9 +133,7 @@ public:
 private:
     std::string path_;
     uintptr_t bias_ = 0;
-    void *map_ = nullptr;
-    size_t size_ = 0;
-    std::unordered_map<std::string_view, uintptr_t> symbols_;
+    SymbolIndex symbols_;
 };
 
 // ---------- LSPlant loading ----------
@@ -251,6 +239,7 @@ public:
         }
         CacheHiddenApiExemption();
         active_ = LoadLsplant(env_);
+        if (ClearException(env_)) active_ = false;
         LOGI("pre-specialize: lsplant %s", active_ ? "ready" : "unavailable");
     }
 
@@ -261,10 +250,16 @@ public:
     }
 
 private:
+    bool CheckJni(bool success, const char *operation) {
+        if (!ClearException(env_) && success) return true;
+        LOGE("JNI failure: %s", operation);
+        return false;
+    }
+
     bool IsTarget(jstring nice_name) {
         if (!nice_name) return false;
         const char *name = env_->GetStringUTFChars(nice_name, nullptr);
-        if (!name) return false;
+        if (!CheckJni(name != nullptr, "read process name")) return false;
         std::string_view n(name);
         bool match = n == kTargetPackage ||
                      (n.size() > kTargetPackage.size() && n.substr(0, kTargetPackage.size()) ==
@@ -276,22 +271,28 @@ private:
     // Hidden API checks happen at lookup time, so resolve VMRuntime before the app policy applies.
     void CacheHiddenApiExemption() {
         jclass cls = env_->FindClass("dalvik/system/VMRuntime");
-        if (ClearException(env_) || !cls) return;
-        vm_runtime_ = static_cast<jclass>(env_->NewGlobalRef(cls));
+        if (!CheckJni(cls != nullptr, "find VMRuntime")) return;
         get_runtime_ = env_->GetStaticMethodID(cls, "getRuntime", "()Ldalvik/system/VMRuntime;");
+        if (!CheckJni(get_runtime_ != nullptr, "resolve VMRuntime.getRuntime")) return;
         set_exemptions_ =
             env_->GetMethodID(cls, "setHiddenApiExemptions", "([Ljava/lang/String;)V");
-        ClearException(env_);
+        if (!CheckJni(set_exemptions_ != nullptr, "resolve setHiddenApiExemptions")) return;
+        vm_runtime_ = static_cast<jclass>(env_->NewGlobalRef(cls));
+        CheckJni(vm_runtime_ != nullptr, "retain VMRuntime");
     }
 
     void ExemptHiddenApis() {
         if (!vm_runtime_ || !get_runtime_ || !set_exemptions_) return;
         jobject runtime = env_->CallStaticObjectMethod(vm_runtime_, get_runtime_);
-        if (ClearException(env_) || !runtime) return;
-        jobjectArray prefixes =
-            env_->NewObjectArray(1, env_->FindClass("java/lang/String"), env_->NewStringUTF("L"));
+        if (!CheckJni(runtime != nullptr, "call VMRuntime.getRuntime")) return;
+        jclass string_class = env_->FindClass("java/lang/String");
+        if (!CheckJni(string_class != nullptr, "find String")) return;
+        jstring prefix = env_->NewStringUTF("L");
+        if (!CheckJni(prefix != nullptr, "allocate exemption prefix")) return;
+        jobjectArray prefixes = env_->NewObjectArray(1, string_class, prefix);
+        if (!CheckJni(prefixes != nullptr, "allocate exemption array")) return;
         env_->CallVoidMethod(runtime, set_exemptions_, prefixes);
-        ClearException(env_);
+        CheckJni(true, "call setHiddenApiExemptions");
     }
 
     void LoadDexAndInit() {
@@ -301,28 +302,26 @@ private:
         jobject buffer =
             env->NewDirectByteBuffer(const_cast<unsigned char *>(classes_dex_start), len);
 
+        if (!CheckJni(buffer != nullptr, "wrap embedded DEX")) return;
         jclass cl_class = env->FindClass("java/lang/ClassLoader");
-        jobject system_cl = env->CallStaticObjectMethod(
-            cl_class,
-            env->GetStaticMethodID(cl_class, "getSystemClassLoader", "()Ljava/lang/ClassLoader;"));
+        if (!CheckJni(cl_class != nullptr, "find ClassLoader")) return;
+        auto get_system = env->GetStaticMethodID(cl_class, "getSystemClassLoader", "()Ljava/lang/ClassLoader;");
+        if (!CheckJni(get_system != nullptr, "resolve getSystemClassLoader")) return;
+        jobject system_cl = env->CallStaticObjectMethod(cl_class, get_system);
+        if (!CheckJni(system_cl != nullptr, "get system class loader")) return;
         jclass imcl_class = env->FindClass("dalvik/system/InMemoryDexClassLoader");
-        jobject loader = env->NewObject(
-            imcl_class,
-            env->GetMethodID(imcl_class, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
-            buffer, system_cl);
-        if (ClearException(env) || !loader) {
-            LOGE("cannot create dex class loader");
-            return;
-        }
+        if (!CheckJni(imcl_class != nullptr, "find InMemoryDexClassLoader")) return;
+        auto ctor = env->GetMethodID(imcl_class, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
+        if (!CheckJni(ctor != nullptr, "resolve DEX loader constructor")) return;
+        jobject loader = env->NewObject(imcl_class, ctor, buffer, system_cl);
+        if (!CheckJni(loader != nullptr, "create DEX class loader")) return;
 
-        auto main_class = static_cast<jclass>(env->CallObjectMethod(
-            loader,
-            env->GetMethodID(cl_class, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"),
-            env->NewStringUTF("xiaomiplaystorefix.Main")));
-        if (ClearException(env) || !main_class) {
-            LOGE("cannot load xiaomiplaystorefix.Main");
-            return;
-        }
+        auto load = env->GetMethodID(cl_class, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+        if (!CheckJni(load != nullptr, "resolve loadClass")) return;
+        jstring name = env->NewStringUTF("xiaomiplaystorefix.Main");
+        if (!CheckJni(name != nullptr, "allocate Main class name")) return;
+        auto main_class = static_cast<jclass>(env->CallObjectMethod(loader, load, name));
+        if (!CheckJni(main_class != nullptr, "load xiaomiplaystorefix.Main")) return;
 
         JNINativeMethod natives[] = {
             {"hook",
@@ -330,19 +329,13 @@ private:
              "Ljava/lang/reflect/Method;",
              reinterpret_cast<void *>(NativeHook)},
         };
-        if (env->RegisterNatives(main_class, natives, 1) != JNI_OK) {
-            ClearException(env);
-            LOGE("RegisterNatives failed");
-            return;
-        }
-
-        env->CallStaticVoidMethod(main_class, env->GetStaticMethodID(main_class, "init", "()V"));
-        if (ClearException(env)) {
-            LOGE("Main.init failed");
-            return;
-        }
-        // Keep the loader (and with it the hook classes) alive for the life of the process.
-        env->NewGlobalRef(loader);
+        if (!CheckJni(env->RegisterNatives(main_class, natives, 1) == JNI_OK, "RegisterNatives")) return;
+        auto init = env->GetStaticMethodID(main_class, "init", "()V");
+        if (!CheckJni(init != nullptr, "resolve Main.init")) return;
+        // Retain hook classes before init can install any callbacks.
+        if (!CheckJni(env->NewGlobalRef(loader) != nullptr, "retain DEX loader")) return;
+        env->CallStaticVoidMethod(main_class, init);
+        CheckJni(true, "Main.init");
     }
 
     zygisk::Api *api_ = nullptr;

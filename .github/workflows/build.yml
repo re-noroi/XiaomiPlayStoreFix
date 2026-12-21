@@ -35,11 +35,17 @@ jobs:
           unzip -t build/XiaomiPlayStoreFix-*.zip
           unzip -t build/XiaomiPlayStoreFix-*.zip zygisk/arm64-v8a.so
 
-      - name: Test reflected DEX signatures
+      - name: Test ELF symbol parsing
+        run: |
+          g++ -std=c++20 -Wall -Wextra tests/elf_symbols_test.cpp -o build/elf_symbols_test
+          build/elf_symbols_test
+
+      - name: Test reflected DEX signatures and provider startup
         run: |
           classpath="build/classes:$ANDROID_HOME/platforms/android-35/android.jar"
-          javac --release 11 -cp "$classpath" -d build/tests tests/ShortyTest.java
+          javac --release 11 -cp "$classpath" -d build/tests tests/*.java
           java -cp "build/tests:$classpath" xiaomiplaystorefix.ShortyTest
+          java -cp "build/tests:$classpath" xiaomiplaystorefix.ProviderTest
 
       - name: Set artifact name
         id: artifact
