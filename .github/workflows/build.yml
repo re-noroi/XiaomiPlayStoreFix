@@ -1,0 +1,40 @@
+name: Build Magisk module
+
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android build dependencies
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+
+      - name: Build and verify module ZIP
+        run: |
+          bash build.sh
+          unzip -t build/XiaomiPlayStoreFix-*.zip
+          unzip -t build/XiaomiPlayStoreFix-*.zip zygisk/arm64-v8a.so
+
+      - name: Upload module ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: XiaomiPlayStoreFix-${{ github.sha }}
+          path: build/XiaomiPlayStoreFix-*.zip
+          if-no-files-found: error
