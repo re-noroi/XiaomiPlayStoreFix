@@ -18,7 +18,7 @@
 #include <string>
 #include <string_view>
 
-#include "elf_symbols.hpp"
+#include "art_symbols.hpp"
 #include "third_party/And64InlineHook.hpp"
 #include "third_party/lsplant.hpp"
 #include "third_party/zygisk.hpp"
@@ -66,7 +66,7 @@ const char *ReflectedShorty(JNIEnv *, jmethodID method) {
 
 // ---------- libart symbol resolution (.symtab and .dynsym from the file on disk) ----------
 
-class ElfSymbols {
+class ElfSymbols : public ArtSymbols {
 public:
     bool Open() {
         dl_iterate_phdr(
@@ -94,7 +94,7 @@ public:
         void *map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
         close(fd);
         if (map == MAP_FAILED) return false;
-        if (!ReadArtSymbols({static_cast<const char *>(map), size}, bias_, symbols_)) {
+        if (!Load({static_cast<const char *>(map), size}, bias_)) {
             munmap(map, size);
             return false;
         }
@@ -102,38 +102,9 @@ public:
         return true;
     }
 
-    void *Find(std::string_view name) const {
-        auto it = symbols_.find(name);
-        if (it != symbols_.end()) return reinterpret_cast<void *>(it->second);
-
-        // Clang can append .__uniq.<decimal> to internal ART functions. Never
-        // substitute an overload, a compiler clone, or an ambiguous local symbol.
-        if (!name.starts_with("_ZN3artL")) return nullptr;
-        uintptr_t match = 0;
-        for (const auto &[symbol, addr] : symbols_) {
-            if (!symbol.starts_with(name)) continue;
-            auto suffix = symbol.substr(name.size());
-            if (!suffix.starts_with(".__uniq.")) continue;
-            suffix.remove_prefix(8);
-            if (suffix.empty() || suffix.find_first_not_of("0123456789") != suffix.npos) continue;
-            if (match && match != addr) return nullptr;
-            match = addr;
-        }
-        if (match) LOGI("resolved compiler-suffixed ART symbol: %.*s", int(name.size()), name.data());
-        return reinterpret_cast<void *>(match);
-    }
-
-    void *FindPrefix(std::string_view prefix) const {
-        for (auto &[name, addr] : symbols_) {
-            if (name.substr(0, prefix.size()) == prefix) return reinterpret_cast<void *>(addr);
-        }
-        return nullptr;
-    }
-
 private:
     std::string path_;
     uintptr_t bias_ = 0;
-    SymbolIndex symbols_;
 };
 
 // ---------- LSPlant loading ----------
@@ -171,8 +142,11 @@ bool LoadLsplant(JNIEnv *env) {
         LOGE("cannot read libart symbols");
         return false;
     }
+    if (const char *missing = art.MissingClassLinkerGroup()) {
+        LOGE("ART preflight: missing %s (MiniDebugInfo=%d)", missing, art.HasMiniDebugInfo());
+        return false;
+    }
     g_use_reflected_shorty = !art.Find(kShorty) && !art.Find(kLocalShorty);
-    if (g_use_reflected_shorty) LOGI("ART GetMethodShorty unavailable; using reflection");
     lsplant::InitInfo info{
         .inline_hooker =
             [](void *target, void *hooker) -> void * {
@@ -190,9 +164,13 @@ bool LoadLsplant(JNIEnv *env) {
         .generated_class_name = "XiaomiPlayStoreFixHooker_",
         .generated_source_name = "XiaomiPlayStoreFix",
     };
-    bool ok = init(env, info);
-    if (!ok) LOGE("lsplant init failed");
-    return ok;
+    if (!init(env, info) || env->ExceptionCheck()) {
+        LOGE("lsplant init failed");
+        return false;
+    }
+    LOGI("pre-specialize: lsplant ready (MiniDebugInfo=%d, shorty=%s)",
+         art.HasMiniDebugInfo(), g_use_reflected_shorty ? "reflection" : "ART");
+    return true;
 }
 
 // ---------- JNI bridge for xiaomiplaystorefix.Main ----------
@@ -240,7 +218,6 @@ public:
         CacheHiddenApiExemption();
         active_ = LoadLsplant(env_);
         if (ClearException(env_)) active_ = false;
-        LOGI("pre-specialize: lsplant %s", active_ ? "ready" : "unavailable");
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {

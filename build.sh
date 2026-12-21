@@ -20,11 +20,17 @@ rm -rf "$OUT" && mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/zip/zygisk"
 "$JAVA_HOME/bin/javac" --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" java/xiaomiplaystorefix/*.java
 "$BT/d8" --release --min-api 31 --lib "$ANDROID_JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
 
-"$CXX" -std=c++20 -O2 -fPIC -shared -fvisibility=hidden -fno-exceptions \
+CC=${CXX%++}
+for src in native/third_party/xz/*.c; do
+    "$CC" -std=c11 -O2 -fPIC -fvisibility=hidden -DXZ_DEC_SINGLE -DXZ_USE_CRC64 \
+        -c "$src" -o "$OUT/${src##*/}.o"
+done
+
+"$CXX" -std=c++20 -O2 -DNDEBUG -DXZ_USE_CRC64 -fPIC -shared -fvisibility=hidden -fno-exceptions \
     -static-libstdc++ -Wl,--gc-sections -Wl,-z,max-page-size=16384 -s \
     -DLSPLANT_SO_PATH="\"$PWD/native/third_party/liblsplant.so\"" \
     -DCLASSES_DEX_PATH="\"$PWD/$OUT/dex/classes.dex\"" \
-    native/main.cpp native/third_party/And64InlineHook.cpp \
+    native/main.cpp native/third_party/And64InlineHook.cpp "$OUT"/xz_*.o \
     -llog -o "$OUT/zip/zygisk/arm64-v8a.so"
 
 cp module/module.prop module/customize.sh LICENSE THIRD_PARTY_NOTICES.md "$OUT/zip/"

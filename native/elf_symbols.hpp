@@ -9,7 +9,8 @@
 // Names refer to the mapped file. The caller must keep it mapped for the lifetime of the index.
 using SymbolIndex = std::unordered_map<std::string_view, uintptr_t>;
 
-inline bool ReadArtSymbols(std::string_view file, uintptr_t bias, SymbolIndex &out) {
+inline bool ReadArtSymbols(std::string_view file, uintptr_t bias, SymbolIndex &out,
+                           std::string_view *debug_data = nullptr) {
     auto contains = [&](uint64_t offset, uint64_t bytes) {
         return offset <= file.size() && bytes <= file.size() - offset;
     };
@@ -27,9 +28,22 @@ inline bool ReadArtSymbols(std::string_view file, uintptr_t bias, SymbolIndex &o
         std::memcpy(&entry, file.data() + header.e_shoff + i * sizeof(entry), sizeof(entry));
         return entry;
     };
+    std::string_view section_names;
+    if (debug_data && header.e_shstrndx != SHN_UNDEF) {
+        if (header.e_shstrndx >= header.e_shnum) return false;
+        auto names = section(header.e_shstrndx);
+        if (names.sh_type != SHT_STRTAB || !contains(names.sh_offset, names.sh_size)) return false;
+        section_names = file.substr(names.sh_offset, names.sh_size);
+    }
+    std::string_view compressed;
     SymbolIndex symbols;
     for (size_t i = 0; i < header.e_shnum; ++i) {
         auto table = section(i);
+        if (table.sh_type == SHT_PROGBITS && table.sh_name < section_names.size() &&
+            section_names.substr(table.sh_name).starts_with(std::string_view(".gnu_debugdata\0", 15))) {
+            if (!compressed.empty() || !contains(table.sh_offset, table.sh_size)) return false;
+            compressed = file.substr(table.sh_offset, table.sh_size);
+        }
         if (table.sh_type != SHT_SYMTAB && table.sh_type != SHT_DYNSYM) continue;
         if (table.sh_link >= header.e_shnum || table.sh_entsize != sizeof(Elf64_Sym) ||
             table.sh_size % sizeof(Elf64_Sym) || !contains(table.sh_offset, table.sh_size)) return false;
@@ -47,7 +61,8 @@ inline bool ReadArtSymbols(std::string_view file, uintptr_t bias, SymbolIndex &o
             symbols.emplace(names.data() + sym.st_name, bias + sym.st_value);
         }
     }
-    if (symbols.empty()) return false;
+    if (symbols.empty() && compressed.empty()) return false;
+    if (debug_data) *debug_data = compressed;
     out.swap(symbols);
     return true;
 }

@@ -162,10 +162,7 @@ public final class Main {
         }
 
         public Object callback(Object[] args) {
-            if (fail) {
-                Log.i(TAG, "refused " + label);
-                throw new IllegalStateException("Built-in Cronet disabled by XiaomiPlayStoreFix");
-            }
+            if (fail) throw new IllegalStateException("Built-in Cronet disabled by XiaomiPlayStoreFix");
             return result;
         }
     }

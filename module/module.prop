@@ -1,6 +1,6 @@
 id=xiaomiplaystorefix
 name=Xiaomi Play Store Fix
-version=1.4
-versionCode=5
+version=1.5
+versionCode=6
 author=re-noroi, leapdragon
 description=Fixes Google Play Store crashes, stalled downloads and high CPU on Xiaomi/HyperOS ROMs with a buggy built-in Cronet (libcronet in the Tethering APEX). Zygisk only; no Xposed/LSPosed/Vector.
