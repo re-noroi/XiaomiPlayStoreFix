@@ -54,9 +54,23 @@ public:
         return nullptr;
     }
 
-    // These groups are mandatory in LSPlant 6.4 ClassLinker::Init. The visibility
-    // callback is optional, so absence of both spellings must not reject a ROM.
-    const char *MissingClassLinkerGroup() const {
+    // Newer LSPlant accepts either void JitCodeCache::method(Thread*) and runs
+    // the same obsolete-method transfer before calling the original collector.
+    static constexpr std::string_view kGarbageCollectCache =
+        "_ZN3art3jit12JitCodeCache19GarbageCollectCacheEPNS_6ThreadE";
+    static constexpr std::string_view kDoCollection =
+        "_ZN3art3jit12JitCodeCache12DoCollectionEPNS_6ThreadE";
+
+    void *ResolveForLsplant(std::string_view name) const {
+        auto *address = Find(name);
+        if (!address && name == kGarbageCollectCache) return Find(kDoCollection);
+        return address;
+    }
+
+    // Unconditional native requirements of LSPlant 6.4 on API 31+. GetMethodShorty
+    // has a reflection fallback; optional and debugger-only hooks must not gate startup.
+    const char *MissingRequiredGroup() const {
+        if (!Find("_ZN3art6Thread14CurrentFromGdbEv")) return "Thread::CurrentFromGdb";
         if (!Find("_ZN3art11ClassLinker22FixupStaticTrampolinesEPNS_6ThreadENS_6ObjPtrINS_6mirror5ClassEEE") &&
             !Find("_ZN3art11ClassLinker22FixupStaticTrampolinesENS_6ObjPtrINS_6mirror5ClassEEE") &&
             !Find("_ZN3art11ClassLinker22FixupStaticTrampolinesEPNS_6mirror5ClassE"))
@@ -73,6 +87,26 @@ public:
         if (!Find("_ZNK3art11ClassLinker27SetEntryPointsToInterpreterEPNS_9ArtMethodE") &&
             !(Find("art_quick_to_interpreter_bridge") && Find("art_quick_generic_jni_trampoline")))
             return "interpreter entry points";
+
+        if (!Find("_ZN3art6mirror5Class13GetDescriptorEPNSt3__112basic_stringIcNS2_11char_traitsIcEENS2_9allocatorIcEEEE") ||
+            !Find("_ZN3art6mirror5Class11GetClassDefEv"))
+            return "Class metadata";
+        if (!Find("_ZN3art6mirror5Class9SetStatusENS_6HandleIS1_EENS_11ClassStatusEPNS_6ThreadE") &&
+            !Find("_ZN3art6mirror5Class9SetStatusENS_6HandleIS1_EENS1_6StatusEPNS_6ThreadE"))
+            return "Class::SetStatus";
+        if ((!Find("_ZN3art16ScopedSuspendAllC2EPKcb") && !Find("_ZN3art3Dbg9SuspendVMEv")) ||
+            (!Find("_ZN3art16ScopedSuspendAllD2Ev") && !Find("_ZN3art3Dbg8ResumeVMEv")))
+            return "ScopedSuspendAll";
+        if (!Find("_ZN3art2gc23ScopedGCCriticalSectionC2EPNS_6ThreadENS0_7GcCauseENS0_13CollectorTypeE") ||
+            !Find("_ZN3art2gc23ScopedGCCriticalSectionD2Ev"))
+            return "ScopedGCCriticalSection";
+        if (!Find("_ZN3art3jit12JitCodeCache18MoveObsoleteMethodEPNS_9ArtMethodES3_"))
+            return "JitCodeCache::MoveObsoleteMethod";
+        if (!ResolveForLsplant(kGarbageCollectCache)) return "JIT collection";
+        if (!Find("_ZN3art7Runtime9instance_E")) return "Runtime::instance";
+        if (!Find("_ZN3art7Runtime17SetJavaDebuggableEb") &&
+            !Find("_ZN3art7Runtime20SetRuntimeDebugStateENS0_17RuntimeDebugStateE"))
+            return "Runtime debug state";
         return nullptr;
     }
 

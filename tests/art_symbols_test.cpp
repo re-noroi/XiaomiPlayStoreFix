@@ -7,7 +7,8 @@
 #include <string>
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 2 || argc == 3);
+    std::string_view mode = argc == 3 ? argv[2] : "device";
     std::ifstream input(argv[1], std::ios::binary);
     std::string file(std::istreambuf_iterator<char>(input), {});
     constexpr uintptr_t bias = 0x10000000;
@@ -16,7 +17,22 @@ int main(int argc, char **argv) {
     ArtSymbols art;
     assert(art.Load(file, bias));
     assert(art.HasMiniDebugInfo());
-    if (auto missing = art.MissingClassLinkerGroup()) {
+    auto legacy = art.Find(ArtSymbols::kGarbageCollectCache);
+    auto modern = art.Find(ArtSymbols::kDoCollection);
+    auto resolved = art.ResolveForLsplant(ArtSymbols::kGarbageCollectCache);
+    if (mode == "missing") {
+        assert(!legacy && !modern && !resolved);
+        auto missing = art.MissingRequiredGroup();
+        assert(missing && std::string_view(missing) == "JIT collection");
+        return 0;
+    }
+    if (mode == "modern") assert(!legacy && modern);
+    if (mode == "legacy") assert(legacy && !modern);
+    if (mode == "both") assert(legacy && modern && legacy != modern);
+    assert(resolved && resolved == (legacy ? legacy : modern));
+    assert(!art.ResolveForLsplant("_ZN3art3jit12JitCodeCache19GarbageCollectCacheEv"));
+    std::cout << "JIT collector: " << (legacy ? "GarbageCollectCache" : "DoCollection") << '\n';
+    if (auto missing = art.MissingRequiredGroup()) {
         std::cerr << "Missing: " << missing << '\n';
         return 1;
     }
@@ -38,7 +54,7 @@ int main(int argc, char **argv) {
     assert(art.Load(file, bias));
     assert(!art.HasMiniDebugInfo());
     assert(!art.Find(shorty));
-    assert(art.MissingClassLinkerGroup());
+    assert(art.MissingRequiredGroup());
     for (auto [name, address] : ordinary)
         assert(reinterpret_cast<uintptr_t>(art.Find(name)) == address);
 }

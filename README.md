@@ -52,8 +52,9 @@ To undo it, disable or remove the module in Magisk and reboot.
   symbol tables (pre-specialize), then loads the embedded dex (post-specialize). All other
   processes unload the module immediately.
 - `native/art_symbols.hpp`: merges optional XZ-compressed `.gnu_debugdata` once at startup
-  (8 MiB output limit), preferring ordinary symbols. Checks LSPlant 6.4's required class
-  linker symbol groups before installing any inline hooks.
+  (8 MiB output limit), preferring ordinary symbols. Checks LSPlant 6.4's mandatory
+  native symbol groups before installing inline hooks. For ART's JIT collector it prefers
+  `GarbageCollectCache`, falling back to `DoCollection` as in newer LSPlant versions.
 - `java/xiaomiplaystorefix/Main.java`: the hooks. App-classloader hooks are installed from
   `Instrumentation#newApplication`, before Play Store code runs. Hooker classes must be public,
   because LSPlant's generated stub calls them from another package.

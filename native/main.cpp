@@ -142,7 +142,7 @@ bool LoadLsplant(JNIEnv *env) {
         LOGE("cannot read libart symbols");
         return false;
     }
-    if (const char *missing = art.MissingClassLinkerGroup()) {
+    if (const char *missing = art.MissingRequiredGroup()) {
         LOGE("ART preflight: missing %s (MiniDebugInfo=%d)", missing, art.HasMiniDebugInfo());
         return false;
     }
@@ -158,7 +158,7 @@ bool LoadLsplant(JNIEnv *env) {
         .art_symbol_resolver = [](std::string_view name) {
             if (g_use_reflected_shorty && (name == kShorty || name == kLocalShorty))
                 return reinterpret_cast<void *>(ReflectedShorty);
-            return art.Find(name);
+            return art.ResolveForLsplant(name);
         },
         .art_symbol_prefix_resolver = [](std::string_view p) { return art.FindPrefix(p); },
         .generated_class_name = "XiaomiPlayStoreFixHooker_",
