@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 20
     env:
       NDK_VERSION: '27.3.13750724'
-      BUILD_TOOLS_VERSION: '36.0.0'
+      BUILD_TOOLS_VERSION: '35.0.1'
     steps:
       - uses: actions/checkout@v5
         with:

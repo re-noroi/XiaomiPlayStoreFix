@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
 export JAVA_HOME=${JAVA_HOME:-$HOME/Android/jdk-17}
 NDK=$SDK/ndk/${NDK_VERSION:-27.3.13750724}
-BT=$SDK/build-tools/${BUILD_TOOLS_VERSION:-36.0.0}
+BT=$SDK/build-tools/${BUILD_TOOLS_VERSION:-35.0.1}
 ANDROID_JAR=$SDK/platforms/android-35/android.jar
 CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++
 OUT=build
