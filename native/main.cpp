@@ -47,6 +47,23 @@ using HookFn = jobject (*)(JNIEnv *, jobject, jobject, jobject);
 
 HookFn g_hook = nullptr;
 
+// LSPlant 6.4 requests the target's DEX shorty synchronously while building its hook stub.
+// Some ART builds expose neither spelling of this private helper.
+constexpr std::string_view kShorty = "_ZN3art15GetMethodShortyEP7_JNIEnvP10_jmethodID";
+constexpr std::string_view kLocalShorty = "_ZN3artL15GetMethodShortyEP7_JNIEnvP10_jmethodID";
+bool g_use_reflected_shorty = false;
+struct HookSignature {
+    jmethodID method;
+    const char *shorty;
+};
+thread_local HookSignature current_signature{};
+
+const char *ReflectedShorty(JNIEnv *, jmethodID method) {
+    if (method && method == current_signature.method) return current_signature.shorty;
+    LOGE("unexpected method in GetMethodShorty fallback");
+    return "";  // LSPlant rejects an empty signature.
+}
+
 // ---------- libart symbol resolution (.symtab and .dynsym from the file on disk) ----------
 
 class ElfSymbols {
@@ -97,7 +114,23 @@ public:
 
     void *Find(std::string_view name) const {
         auto it = symbols_.find(name);
-        return it == symbols_.end() ? nullptr : reinterpret_cast<void *>(it->second);
+        if (it != symbols_.end()) return reinterpret_cast<void *>(it->second);
+
+        // Clang can append .__uniq.<decimal> to internal ART functions. Never
+        // substitute an overload, a compiler clone, or an ambiguous local symbol.
+        if (!name.starts_with("_ZN3artL")) return nullptr;
+        uintptr_t match = 0;
+        for (const auto &[symbol, addr] : symbols_) {
+            if (!symbol.starts_with(name)) continue;
+            auto suffix = symbol.substr(name.size());
+            if (!suffix.starts_with(".__uniq.")) continue;
+            suffix.remove_prefix(8);
+            if (suffix.empty() || suffix.find_first_not_of("0123456789") != suffix.npos) continue;
+            if (match && match != addr) return nullptr;
+            match = addr;
+        }
+        if (match) LOGI("resolved compiler-suffixed ART symbol: %.*s", int(name.size()), name.data());
+        return reinterpret_cast<void *>(match);
     }
 
     void *FindPrefix(std::string_view prefix) const {
@@ -150,6 +183,8 @@ bool LoadLsplant(JNIEnv *env) {
         LOGE("cannot read libart symbols");
         return false;
     }
+    g_use_reflected_shorty = !art.Find(kShorty) && !art.Find(kLocalShorty);
+    if (g_use_reflected_shorty) LOGI("ART GetMethodShorty unavailable; using reflection");
     lsplant::InitInfo info{
         .inline_hooker =
             [](void *target, void *hooker) -> void * {
@@ -158,7 +193,11 @@ bool LoadLsplant(JNIEnv *env) {
                 return backup;
             },
         .inline_unhooker = [](void *) { return false; },
-        .art_symbol_resolver = [](std::string_view name) { return art.Find(name); },
+        .art_symbol_resolver = [](std::string_view name) {
+            if (g_use_reflected_shorty && (name == kShorty || name == kLocalShorty))
+                return reinterpret_cast<void *>(ReflectedShorty);
+            return art.Find(name);
+        },
         .art_symbol_prefix_resolver = [](std::string_view p) { return art.FindPrefix(p); },
         .generated_class_name = "XiaomiPlayStoreFixHooker_",
         .generated_source_name = "XiaomiPlayStoreFix",
@@ -170,9 +209,25 @@ bool LoadLsplant(JNIEnv *env) {
 
 // ---------- JNI bridge for xiaomiplaystorefix.Main ----------
 
-jobject JNICALL NativeHook(JNIEnv *env, jclass, jobject target, jobject hooker, jobject callback) {
+jobject JNICALL NativeHook(JNIEnv *env, jclass main, jobject target, jobject hooker, jobject callback) {
     if (!target || !hooker || !callback) return nullptr;
-    return g_hook(env, target, hooker, callback);
+    if (!g_use_reflected_shorty) return g_hook(env, target, hooker, callback);
+
+    auto method = env->FromReflectedMethod(target);
+    if (!method || env->ExceptionCheck()) return nullptr;
+    auto get_shorty = env->GetStaticMethodID(
+        main, "shorty", "(Ljava/lang/reflect/Method;)Ljava/lang/String;");
+    if (!get_shorty) return nullptr;
+    auto signature = static_cast<jstring>(env->CallStaticObjectMethod(main, get_shorty, target));
+    if (env->ExceptionCheck() || !signature) return nullptr;
+    const char *shorty = env->GetStringUTFChars(signature, nullptr);
+    if (!shorty) return nullptr;
+    auto previous = current_signature;
+    current_signature = {method, shorty};
+    auto backup = g_hook(env, target, hooker, callback);
+    current_signature = previous;
+    env->ReleaseStringUTFChars(signature, shorty);
+    return backup;
 }
 
 bool ClearException(JNIEnv *env) {
@@ -282,10 +337,12 @@ private:
         }
 
         env->CallStaticVoidMethod(main_class, env->GetStaticMethodID(main_class, "init", "()V"));
-        ClearException(env);
+        if (ClearException(env)) {
+            LOGE("Main.init failed");
+            return;
+        }
         // Keep the loader (and with it the hook classes) alive for the life of the process.
         env->NewGlobalRef(loader);
-        LOGI("hooks installed");
     }
 
     zygisk::Api *api_ = nullptr;

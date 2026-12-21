@@ -35,6 +35,12 @@ jobs:
           unzip -t build/XiaomiPlayStoreFix-*.zip
           unzip -t build/XiaomiPlayStoreFix-*.zip zygisk/arm64-v8a.so
 
+      - name: Test reflected DEX signatures
+        run: |
+          classpath="build/classes:$ANDROID_HOME/platforms/android-35/android.jar"
+          javac --release 11 -cp "$classpath" -d build/tests tests/ShortyTest.java
+          java -cp "build/tests:$classpath" xiaomiplaystorefix.ShortyTest
+
       - name: Set artifact name
         id: artifact
         run: |

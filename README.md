@@ -39,8 +39,10 @@ implementation that needs only Magisk.
 3. Reboot.
 
 Check it is active: `adb logcat -s XiaomiPlayStoreFix` should show
-`Phase1: HttpEngine.Builder#build blocked` and `Phase2: HttpEngineNativeProvider disabled`
-each time Play Store starts.
+`pre-specialize: lsplant ready`, `Phase1: HttpEngine.Builder#build blocked` and
+`Phase2: HttpEngineNativeProvider hooks installed` with nonzero hook counts.
+`ART GetMethodShorty unavailable; using reflection` means the module is deriving DEX
+signatures from Java methods instead of relying on that private ART helper.
 
 To undo it, disable or remove the module in Magisk and reboot.
 

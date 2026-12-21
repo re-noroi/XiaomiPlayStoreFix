@@ -34,6 +34,27 @@ public final class Main {
 
     private Main() {}
 
+    // Called via JNI only when ART does not expose GetMethodShorty. DEX puts the
+    // return type first and represents both arrays and reference types as L.
+    static String shorty(Method method) {
+        StringBuilder result = new StringBuilder().append(shortType(method.getReturnType()));
+        for (Class<?> parameter : method.getParameterTypes()) result.append(shortType(parameter));
+        return result.toString();
+    }
+
+    private static char shortType(Class<?> type) {
+        if (!type.isPrimitive()) return 'L';
+        if (type == boolean.class) return 'Z';
+        if (type == byte.class) return 'B';
+        if (type == char.class) return 'C';
+        if (type == short.class) return 'S';
+        if (type == int.class) return 'I';
+        if (type == long.class) return 'J';
+        if (type == float.class) return 'F';
+        if (type == double.class) return 'D';
+        return 'V';
+    }
+
     /** Entry point, called from native code after the process is specialized. */
     public static void init() {
         try {
@@ -42,7 +63,8 @@ public final class Main {
             for (Method m : builder.getDeclaredMethods()) {
                 if (m.getName().equals("build") && install(m, Fixed.fail(HTTP_ENGINE_BUILDER + "#build"))) n++;
             }
-            Log.i(TAG, "Phase1: HttpEngine.Builder#build blocked (" + n + ")");
+            if (n == 0) Log.e(TAG, "Phase1: no HttpEngine.Builder#build hooks installed");
+            else Log.i(TAG, "Phase1: HttpEngine.Builder#build blocked (" + n + ")");
         } catch (ClassNotFoundException e) {
             Log.i(TAG, "Phase1: no android.net.http.HttpEngine on this device");
         }
@@ -86,8 +108,12 @@ public final class Main {
                 if (install(m, Fixed.fail(label))) builders++;
             }
         }
-        Log.i(TAG, "Phase2: HttpEngineNativeProvider disabled (" + checks + " checks, "
-                + builders + " builders)");
+        if (checks == 0 && builders == 0) {
+            Log.e(TAG, "Phase2: no HttpEngineNativeProvider hooks installed");
+        } else {
+            Log.i(TAG, "Phase2: HttpEngineNativeProvider hooks installed (" + checks + " checks, "
+                    + builders + " builders)");
+        }
     }
 
     private static boolean install(Method m, Fixed replacement) {
