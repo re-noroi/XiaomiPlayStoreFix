@@ -5,11 +5,15 @@ cd "$(dirname "$0")"
 
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
 export JAVA_HOME=${JAVA_HOME:-$HOME/Android/jdk-17}
-NDK=$(ls -d "$SDK"/ndk/* | sort -V | tail -1)
-BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+NDK=$SDK/ndk/${NDK_VERSION:-27.3.13750724}
+BT=$SDK/build-tools/${BUILD_TOOLS_VERSION:-36.0.0}
 ANDROID_JAR=$SDK/platforms/android-35/android.jar
 CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++
 OUT=build
+
+printf 'NDK: %s\nBuild Tools: %s\n' "$NDK" "$BT"
+"$CXX" --version
+"$BT/d8" --version
 
 rm -rf "$OUT" && mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/zip/zygisk"
 

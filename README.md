@@ -59,4 +59,6 @@ And64InlineHook (MIT); see `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 `./build.sh` → `build/XiaomiPlayStoreFix-<version>.zip`. Needs JDK 17, Android SDK
-(platform 35, build-tools) and NDK; defaults to `~/Android/jdk-17` and `~/Android/Sdk`.
+platform 35, Build Tools 36.0.0 and NDK 27.3.13750724 (r27d). The default JDK and SDK
+paths are `~/Android/jdk-17` and `~/Android/Sdk`. Set `BUILD_TOOLS_VERSION` or `NDK_VERSION`
+to test another installed version. The script prints the selected Clang and D8 versions.
