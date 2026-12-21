@@ -32,9 +32,17 @@ jobs:
           unzip -t build/XiaomiPlayStoreFix-*.zip
           unzip -t build/XiaomiPlayStoreFix-*.zip zygisk/arm64-v8a.so
 
-      - name: Upload module ZIP
+      - name: Set artifact name
+        id: artifact
+        run: |
+          version=$(sed -n 's/^version=//p' module/module.prop)
+          echo "name=XiaomiPlayStoreFix-${version}-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+
+      # Upload the module root because GitHub wraps artifacts in a ZIP.
+      - name: Upload flashable module
         uses: actions/upload-artifact@v4
         with:
-          name: XiaomiPlayStoreFix-${{ github.sha }}
-          path: build/XiaomiPlayStoreFix-*.zip
+          name: ${{ steps.artifact.outputs.name }}
+          path: build/zip/
+          compression-level: 9
           if-no-files-found: error
